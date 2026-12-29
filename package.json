@@ -1,0 +1,60 @@
+{
+  "name": "@gaganref/tanstack-charts-effect",
+  "version": "0.1.0",
+  "description": "TanStack Charts for Effect UI.",
+  "keywords": [
+    "effect",
+    "effect-ui",
+    "tanstack",
+    "tanstack-charts",
+    "charts",
+    "svg",
+    "canvas",
+    "tooltip"
+  ],
+  "type": "module",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/gaganref/tanstack-charts-effect#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gaganref/tanstack-charts-effect.git"
+  },
+  "bugs": {
+    "url": "https://github.com/gaganref/tanstack-charts-effect/issues"
+  },
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && tsc",
+    "prepack": "pnpm build",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json",
+    "test": "vitest run",
+    "test:package": "node scripts/test-package.mjs",
+    "check": "pnpm typecheck && pnpm test && pnpm test:package && pnpm examples:build",
+    "examples": "vite examples",
+    "examples:build": "vite build examples"
+  },
+  "peerDependencies": {
+    "@tanstack/charts": "^1.6.1",
+    "effect": "^4.2.1"
+  },
+  "devDependencies": {
+    "@tanstack/charts": "1.6.1",
+    "@types/node": "26.6.12",
+    "effect": "4.2.2",
+    "jsdom": "31.3.0",
+    "typescript": "6.0.3",
+    "vite": "8.4.6",
+    "vitest": "5.1.2"
+  },
+  "packageManager": "pnpm@12.16.1"
+}
