@@ -1,0 +1,63 @@
+:root {
+  color-scheme: light dark;
+  --surface: light-dark(#ffffff, #1b1f24);
+  --line: light-dark(#d5dae1, #3a424d);
+  --net: light-dark(#0c7a78, #4fc7c4);
+  --gross: light-dark(#6d4bb8, #b79cf2);
+  font: 1rem / 1.5 system-ui, sans-serif;
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  display: grid;
+  gap: 2rem;
+  max-width: 60rem;
+  margin: 0 auto;
+  padding: 1rem;
+}
+
+section {
+  min-width: 0;
+}
+
+h1,
+h2 {
+  line-height: 1.2;
+  text-wrap: balance;
+}
+
+button {
+  min-height: 2.25rem;
+  font: inherit;
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-block: 0.75rem;
+}
+
+.board {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+}
+
+.card {
+  display: grid;
+  gap: 0.25rem;
+  max-width: 16rem;
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--surface);
+  font-variant-numeric: tabular-nums;
+}
+
+.card p {
+  margin: 0;
+}
