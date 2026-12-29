@@ -4,23 +4,6 @@
 
 ## Install
 
-The package is not on npm yet. Until it is published, build it from this repository. You need Node.js 26 and pnpm.
-
-1. In a clone of this repository, build the tarball:
-
-   ```bash
-   pnpm install --frozen-lockfile
-   pnpm pack
-   ```
-
-2. In your app, install the tarball and its peers. Replace `../tanstack-charts-effect` with the path to your clone:
-
-   ```bash
-   npm install ../tanstack-charts-effect/gaganref-tanstack-charts-effect-0.1.0.tgz @tanstack/charts effect
-   ```
-
-After the package is published, this command will replace both steps:
-
 ```bash
 npm install @gaganref/tanstack-charts-effect @tanstack/charts effect
 ```
