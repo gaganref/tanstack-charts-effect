@@ -183,7 +183,9 @@ Write a mapped `setup` with `pipe`, as in `Service.pipe(Effect.map(f))`. With `E
 
 ## Choose a renderer and a size
 
-Charts are SVG by default. For a chart with thousands of marks, pass `renderer: canvasChartRenderer` from `@tanstack/charts/canvas` to `Chart.make`. To keep SVG axes, set `renderer: canvasChartRenderer` on the dense mark instead. If you write a renderer for particular datum or coordinate types, TypeScript rejects it on a chart with other types.
+Charts are SVG by default. For a chart with thousands of marks, pass `renderer: canvasChartRenderer` from `@tanstack/charts/canvas` to `Chart.make`. To keep SVG axes, set `renderer: canvasChartRenderer` on the dense mark instead.
+
+If you write your own renderer, type it for exactly the chart's datum and coordinates, or for any chart as `UniversalChartRenderer`. TypeScript rejects one written for other types, or for only some of the datum's fields. A renderer for any chart must return only points it was given, because TypeScript cannot check that.
 
 The chart fills its container's width unless you set `width`. Its height is `height`, then the width divided by `aspectRatio`, then 320 pixels. It does not take its height from the container.
 

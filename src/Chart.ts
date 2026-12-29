@@ -2,15 +2,12 @@
  * Effect UI components that draw a TanStack chart.
  */
 import type {
-  ChartFocusState,
   ChartPoint,
   ChartRenderer,
   ChartRendererHostOptions,
-  ChartScene,
-  ChartSurfaceRenderOptions,
   ChartValue,
   DomChartDefinition,
-  RenderChartOptions,
+  UniversalChartRenderer,
 } from "@tanstack/charts"
 import { svgChartRenderer } from "@tanstack/charts/svg/renderer"
 import { Cause, Effect, Queue, Schema, type Scope, Stream } from "effect"
@@ -53,19 +50,19 @@ export type Options<D, X extends ChartValue, Y extends ChartValue> =
 export type Fields = Record<string, Schema.ConstraintCodec<unknown, unknown>>
 
 /**
- * A TanStack renderer that can draw a chart of these types.
- *
- * TanStack's `ChartRenderer` also returns points, so it only matches a chart
- * of exactly its own types. Checking what a renderer is given accepts one
- * written for any chart, such as TanStack's SVG and Canvas renderers.
+ * A TanStack renderer for a chart of these types: one written for exactly
+ * them, or one written for any chart, such as TanStack's SVG and Canvas
+ * renderers. A renderer for any chart must return only points it was given.
  */
-export type Renderer<D, X extends ChartValue, Y extends ChartValue> = ChartRenderer<any, any, any> & {
-  readonly prerender: (scene: ChartScene<D, X, Y>, options: RenderChartOptions) => string
-  readonly mount: (...args: Parameters<ChartRenderer["mount"]>) => {
-    readonly render: (scene: ChartScene<D, X, Y>, options: ChartSurfaceRenderOptions) => void
-    readonly paintFocus: (focus: ChartFocusState<D, X, Y> | null) => unknown
-  }
-}
+export type Renderer<D, X extends ChartValue, Y extends ChartValue> =
+  // TypeScript checks a renderer before it has read `options`, so it infers
+  // the types from this member. The union then checks the whole contract.
+  & { readonly prerender: ChartRenderer<D, X, Y>["prerender"] }
+  & (
+    | ChartRenderer<NoInfer<D>, NoInfer<X>, NoInfer<Y>>
+    | ChartRenderer<unknown, ChartValue, ChartValue>
+    | UniversalChartRenderer
+  )
 
 /** The parts of a chart's configuration that do not depend on `setup`. */
 export type Config<

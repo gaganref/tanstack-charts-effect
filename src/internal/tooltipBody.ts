@@ -5,7 +5,7 @@ import type {
   ChartValue,
 } from "@tanstack/charts"
 import { Effect, Schema } from "effect"
-import { UiSchema, View } from "effect/ui"
+import { Component, Mount, Renderer, UiSchema, View } from "effect/ui"
 import { BrowserHost, Html } from "effect/ui/html"
 
 export type BodyMessage<E> =
@@ -58,6 +58,32 @@ export const openBody = <D, X extends ChartValue, Y extends ChartValue, E, P>(op
     let target: ChartTooltipBodyTarget<D, X, Y> | null = null
     let revision = 0
 
+    const element = options.node.ownerDocument.createElement("div")
+    element.tabIndex = -1
+    element.addEventListener("keydown", (event) => {
+      const handled = event.key === "Escape" && event.defaultPrevented
+      if (handled || chartKeys.has(event.key)) event.stopPropagation()
+    })
+
+    // Removing the focused control drops focus to the document, where Escape
+    // no longer reaches the tooltip. Afterwards that looks the same as focus
+    // that left on its own, so read who has focus just before the change.
+    const { ownerDocument } = element
+    let focused: Element | null = null
+    const KeepFocus = Mount.make(`${options.name}Tooltip.KeepFocus`, {}, () =>
+      Renderer.onFlush({
+        before: () => {
+          const { activeElement } = ownerDocument
+          focused = element.contains(activeElement) ? activeElement : null
+        },
+        after: () => {
+          const removed = focused !== null && !element.contains(focused)
+          if (removed && target?.pinned && ownerDocument.activeElement === ownerDocument.body) {
+            element.focus({ preventScroll: true })
+          }
+        },
+      }).pipe(Effect.as(Component.noop)))
+
     const Message = UiSchema.TaggedEnum({ Dismiss: {}, Emit: { event: options.events } })
     const Body = Html.component({
       name: `${options.name}TooltipBody`,
@@ -97,53 +123,19 @@ export const openBody = <D, X extends ChartValue, Y extends ChartValue, E, P>(op
         Failed: (_, { revision }) => revision,
       },
       view: (h, failed) => {
-        if (target === null) return h.text("")
-        if (failed === h.props) return h.text(summary(target.content))
-        return Body(h, {
+        const root = h.div.onMount(KeepFocus({}))
+        if (target === null) return root
+        if (failed === h.props) return root.children(summary(target.content))
+        return root.children(Body(h, {
           key: String(failed),
           props: h.props,
           onEmit: (message) => BoundaryMessage.Forwarded({ message }),
           onFailure: () => BoundaryMessage.Failed({ revision: h.props }),
-        })
+        }))
       },
     })
 
-    const element = options.node.ownerDocument.createElement("div")
-    element.tabIndex = -1
-    element.addEventListener("keydown", (event) => {
-      const handled = event.key === "Escape" && event.defaultPrevented
-      if (handled || chartKeys.has(event.key)) event.stopPropagation()
-    })
-    // Removing the focused control drops focus to the document, where Escape
-    // no longer reaches the tooltip. Some browsers fire `focusout` during that
-    // removal and others fire nothing, so `focusout` alone cannot tell a
-    // removal from focus leaving. A microtask later, a control that focus left
-    // is still here and a removed one is not.
-    const { ownerDocument } = element
-    let focused: Node | null = null
-    element.addEventListener("focusin", (event) => {
-      focused = event.target as Node
-    })
-    element.addEventListener("focusout", (event) => {
-      queueMicrotask(() => {
-        if (focused === event.target && element.contains(focused) && ownerDocument.activeElement !== focused) {
-          focused = null
-        }
-      })
-    })
-    const view = ownerDocument.defaultView
-    const removals = view && new view.MutationObserver(() => {
-      if (focused === null || element.contains(focused)) return
-      focused = null
-      if (target?.pinned && ownerDocument.activeElement === ownerDocument.body) element.focus({ preventScroll: true })
-    })
-    removals?.observe(element, { childList: true, subtree: true })
-    yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        removals?.disconnect()
-        element.remove()
-      })
-    )
+    yield* Effect.addFinalizer(() => Effect.sync(() => element.remove()))
 
     const root = yield* BrowserHost.mountEffect(Boundary, revision, element, {
       key: options.node.id,
@@ -159,8 +151,7 @@ export const openBody = <D, X extends ChartValue, Y extends ChartValue, E, P>(op
     return {
       setTarget: (next: ChartTooltipBodyTarget<D, X, Y> | null): void => {
         target = next
-        if (next === null) focused = null
-        else if (element.parentNode !== next.element) next.element.append(element)
+        if (next !== null && element.parentNode !== next.element) next.element.append(element)
         refresh()
       },
       setProps: (next: P): void => {

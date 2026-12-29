@@ -1,6 +1,14 @@
 // Compile-time contract. `tsc` checks this file, and nothing runs it.
 import { Chart } from "@gaganref/tanstack-charts-effect"
-import { defineChart, dot, type ChartPoint, type ChartRenderer, type ChartScene } from "@tanstack/charts"
+import {
+  defineChart,
+  dot,
+  type ChartCursorPresentation,
+  type ChartPoint,
+  type ChartRenderer,
+  type ChartScene,
+  type ChartSurface,
+} from "@tanstack/charts"
 import { canvasChartRenderer, createCanvasChartRenderer } from "@tanstack/charts/canvas"
 import { scaleLinear } from "@tanstack/charts/scales/linear"
 import { createSvgChartRenderer, svgChartRenderer } from "@tanstack/charts/svg/renderer"
@@ -189,10 +197,14 @@ Chart.make({
   },
 })
 
+const wrapped = {
+  ...svgChartRenderer,
+  mount: (...args: Parameters<typeof svgChartRenderer.mount>) => ({ ...svgChartRenderer.mount(...args), layers: [] }),
+}
 Chart.make({
-  name: "WiderDatum",
+  name: "WrappedSvg",
   props,
-  renderer: null! as ChartRenderer<{ readonly id: string }, number, number>,
+  renderer: wrapped,
   options: (props) => ({ ariaLabel: "Renderer", definition: plot(props) }),
   renderTooltipBody: (h, tip) => {
     equal<typeof tip.points, ReadonlyArray<ChartPoint<Row, number, number>>>(true)
@@ -265,17 +277,84 @@ Chart.make({
   options: () => ({ ariaLabel: "Renderer", definition: plot({ rows: [] }) }),
 })
 
-const otherSurface = {
-  ...svgChartRenderer,
-  mount: (container: HTMLElement) => ({
-    ...svgChartRenderer.mount(container, () => {}),
-    render: (_: ChartScene<{ readonly expected: string }, number, number>) => {},
-  }),
-}
-// @ts-expect-error the surface draws rows with `expected`
+// @ts-expect-error its points would lack `x` and `y`
 Chart.make({
-  name: "OtherSurface",
+  name: "PartOfTheDatum",
   props,
-  renderer: otherSurface,
+  renderer: null! as ChartRenderer<{ readonly id: string }, number, number>,
   options: (props) => ({ ariaLabel: "Renderer", definition: plot(props) }),
+})
+
+type DateRow = { readonly x: Date; readonly y: number }
+type DateSurface = ChartSurface<DateRow, Date, number>
+type RowSurface = ChartSurface<Row, number, number>
+
+/** A renderer whose surface is `Base` with some members replaced. */
+declare const withSurface: <Base extends ChartSurface<any, any, any>>() => <S extends object>(override: S) =>
+  & Omit<typeof svgChartRenderer, "mount">
+  & { readonly mount: (...args: Parameters<ChartRenderer["mount"]>) => Omit<Base, keyof S> & S }
+const anySurface = withSurface<ChartSurface>()
+const rowSurface = withSurface<RowSurface>()
+const numeric = { props, options: (props: Props) => ({ ariaLabel: "Numeric", definition: plot(props) }) }
+
+Chart.make({ ...numeric, name: "AnySurface", renderer: anySurface({}) })
+Chart.make({ ...numeric, name: "RowSurface", renderer: rowSurface({}) })
+Chart.make({
+  ...numeric,
+  name: "RowListener",
+  renderer: rowSurface({ subscribePresentationPoints: null! as NonNullable<RowSurface["subscribePresentationPoints"]> }),
+})
+
+// @ts-expect-error `render` draws dates
+Chart.make({ ...numeric, name: "DateRender", renderer: anySurface({ render: null! as DateSurface["render"] }) })
+
+Chart.make({
+  ...numeric,
+  name: "DateCursor",
+  // @ts-expect-error `paintFocus` takes a cursor over dates
+  renderer: anySurface({
+    paintFocus: (_focus: unknown, _pointer: unknown, _cursor?: ChartCursorPresentation<Date, number> | null) => {},
+  }),
+})
+
+// @ts-expect-error a layer draws dates
+Chart.make({ ...numeric, name: "DateLayer", renderer: anySurface({ layers: [null! as DateSurface] }) })
+
+Chart.make({
+  ...numeric,
+  name: "DatePoints",
+  // @ts-expect-error its points are dates
+  renderer: rowSurface({ getPresentationPoints: null! as NonNullable<DateSurface["getPresentationPoints"]> }),
+})
+
+Chart.make({
+  ...numeric,
+  name: "DateListener",
+  // @ts-expect-error it reports date points
+  renderer: rowSurface({ subscribePresentationPoints: null! as NonNullable<DateSurface["subscribePresentationPoints"]> }),
+})
+
+// This one drew correctly and threw on the first pointer move.
+const readsDatesOnPointerMove = {
+  ...svgChartRenderer,
+  mount: (container: HTMLElement, requestRender: (force?: boolean) => void) => {
+    const surface = svgChartRenderer.mount(container, requestRender)
+    return {
+      renderer: svgChartRenderer,
+      get element() {
+        return surface.element
+      },
+      render: surface.render,
+      paintFocus: surface.paintFocus,
+      destroy: surface.destroy,
+      clientToScene: (scene: ChartScene<DateRow, Date, number>) => ({ x: scene.points[0]!.xValue.getTime(), y: 0 }),
+    }
+  },
+}
+Chart.make({
+  name: "DateClientToScene",
+  props: Schema.Struct({}),
+  // @ts-expect-error `clientToScene` reads dates
+  renderer: readsDatesOnPointerMove,
+  options: () => ({ ariaLabel: "Numeric", definition: plot({ rows: [] }) }),
 })

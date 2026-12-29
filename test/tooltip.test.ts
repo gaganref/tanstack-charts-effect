@@ -6,7 +6,7 @@ import { createChartCursor, cursorHost } from "@tanstack/charts/cursor"
 import { tooltip } from "@tanstack/charts/tooltip"
 import { portal } from "@tanstack/charts/tooltip/portal"
 import { Effect, Schema } from "effect"
-import { UiSchema } from "effect/ui"
+import { Component, Mount, UiSchema } from "effect/ui"
 import { BrowserHost, Html } from "effect/ui/html"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { expectReleased, find, press, settle, withMounted } from "./harness.js"
@@ -154,8 +154,11 @@ test.each(["Escape", "Close"])("%s dismisses a pinned body and returns focus to 
 test("removing the focused point's data removes the body", async () => {
   await withMounted(salesChart(), props, async ({ section, setProps }) => {
     await pin(section)
+    ;(await find(document, "[data-open]")).focus()
     setProps({ ...props, rows: [rows[1]!] })
     await vi.waitFor(() => expect(document.querySelector("[data-card]")).toBeNull())
+    await settle()
+    expect(shell().contains(document.activeElement)).toBe(false)
   })
 })
 
@@ -257,9 +260,8 @@ test("a failure that is reported late does not hide the next point's healthy bod
 })
 
 // Pinning through a cursor keeps the tooltip open while focus is elsewhere.
-const pinnedChart = () => {
-  const controller = createChartCursor<string, number>()
-  return Chart.make({
+const pinnedChart = (controller = createChartCursor<string, number>()) =>
+  Chart.make({
     name: "Pinned",
     props: Props,
     options: ({ rows }) => ({
@@ -277,7 +279,6 @@ const pinnedChart = () => {
         tip.pinned && h.button.key("other").attr("data-other", "").children("Other")
       ),
   })
-}
 
 const pinInner = async (root: ParentNode) => {
   const svg = await find<SVGSVGElement>(root, "svg")
@@ -321,38 +322,135 @@ test("focus that moved out and stayed there is not taken back", async () => {
   })
 })
 
-// Some browsers fire `focusout` while they remove a focused element, and others
-// fire nothing. jsdom fires nothing, so one case adds the event.
-test.each([false, true])("removing the focused control keeps focus in the body (focusout fired: %s)", async (fires) => {
+test.each(["the page", "another control, then the page"])(
+  "focus that moves to %s while the control's removal is queued stays out",
+  async (destination) => {
+    await withMounted(pinnedChart(), props, async ({ section, setProps }) => {
+      const { inner } = await pinInner(section)
+      const outside = document.body.appendChild(document.createElement("button"))
+      setProps({ ...props, failing: true })
+      await Promise.resolve()
+      if (destination === "the page") inner.blur()
+      else {
+        outside.focus()
+        outside.blur()
+      }
+      expect(inner.isConnected).toBe(true)
+      await vi.waitFor(() => expect(inner.isConnected).toBe(false))
+      await settle()
+      expect(document.activeElement).toBe(document.body)
+    })
+  }
+)
+
+// Chromium blurs a focused element just before removing it, so `focusout` looks
+// the same as when the user leaves. jsdom fires nothing, like other browsers.
+const blurBeforeRemoval = () => {
+  const { removeChild } = Node.prototype
+  vi.spyOn(Node.prototype, "removeChild").mockImplementation(function(this: Node, child) {
+    const active = document.activeElement
+    if (active instanceof HTMLElement && child.contains(active)) active.blur()
+    return removeChild.call(this, child) as typeof child
+  })
+}
+
+test.each([false, true])("removing the focused control keeps focus in the body (blurs first: %s)", async (blurs) => {
   await withMounted(pinnedChart(), props, async ({ section, setProps }) => {
     const { svg, inner } = await pinInner(section)
-    if (fires) {
-      const { removeChild } = Node.prototype
-      const announce = (removed: Node) => {
-        if (removed.contains(document.activeElement)) {
-          document.activeElement!.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }))
-        }
-      }
-      vi.spyOn(Node.prototype, "removeChild").mockImplementation(function(this: Node, child) {
-        announce(child)
-        return removeChild.call(this, child) as typeof child
-      })
-      const { remove } = Element.prototype
-      vi.spyOn(Element.prototype, "remove").mockImplementation(function(this: Element) {
-        announce(this)
-        remove.call(this)
-      })
-    }
-    const heard = vi.fn()
-    inner.addEventListener("focusout", heard)
+    if (blurs) blurBeforeRemoval()
+    const left = vi.fn()
+    inner.addEventListener("focusout", left)
     setProps({ ...props, failing: true })
     await vi.waitFor(() => expect(inner.isConnected).toBe(false))
     await settle()
-    expect(heard).toHaveBeenCalledTimes(fires ? 1 : 0)
+    expect(left).toHaveBeenCalledTimes(blurs ? 1 : 0)
     expect(shell().contains(document.activeElement)).toBe(true)
     press(document.activeElement!, "Escape")
     expect(shell().hidden).toBe(true)
     expect(document.activeElement).toBe(svg)
+  })
+})
+
+test("a body that is unpinned from another chart does not keep focus", async () => {
+  const cursor = createChartCursor<string, number>()
+  await withMounted(pinnedChart(cursor), props, async ({ section }) => {
+    const { inner } = await pinInner(section)
+    cursor.setState((state) => state && { ...state, pinned: false })
+    await vi.waitFor(() => expect(inner.isConnected).toBe(false))
+    await settle()
+    expect(shell().hidden).toBe(false)
+    expect(shell().contains(document.activeElement)).toBe(false)
+  })
+})
+
+test("a tooltip does not take focus when a focused control elsewhere is removed", async () => {
+  await withMounted(pinnedChart(), props, async ({ section, setProps }) => {
+    await pinInner(section)
+    const outside = document.body.appendChild(document.createElement("button"))
+    outside.focus()
+    // Removed while the body redraws, as when one update changes both.
+    const { removeChild } = Node.prototype
+    vi.spyOn(Node.prototype, "removeChild").mockImplementation(function(this: Node, child) {
+      outside.remove()
+      return removeChild.call(this, child) as typeof child
+    })
+    setProps({ ...props, failing: true })
+    await vi.waitFor(() => expect(outside.isConnected).toBe(false))
+    await settle()
+    expect(document.activeElement).toBe(document.body)
+  })
+})
+
+const TakeFocus = Mount.make("TakeFocus", {}, (node: HTMLElement) =>
+  Effect.sync(() => {
+    node.focus()
+    return Component.noop
+  }))
+
+test.each([
+  ["moves to the body", "body"],
+  ["stays out after leaving", "page"],
+  ["stays on a replacement that takes it", "replacement"],
+])("when a component in the body removes its own control, focus %s", async (_, expected) => {
+  const Steps = Html.component({
+    name: "Steps",
+    model: Schema.Boolean,
+    message: UiSchema.TaggedEnum({ Clicked: {} }),
+  }).make({
+    init: () => false,
+    update: { Clicked: () => true },
+    view: (h, done) =>
+      done
+        ? expected === "replacement"
+          ? h.button.key("done").attr("data-done", "").onMount(TakeFocus({})).children("Done")
+          : h.p.attr("data-done", "").children("Done")
+        : h.button.key("next").attr("data-next", "").on("click", { _tag: "Clicked" }).children("Next"),
+  })
+  const WithSteps = Chart.make({
+    name: "WithSteps",
+    props: Props,
+    options: ({ rows }) => ({
+      ariaLabel: "With steps",
+      definition: defineChart({ marks: [lineY(rows, { x: "month", y: "net", points: true })], scales, tooltip }),
+    }),
+    renderTooltipBody: (h, tip) => (tip.pinned ? Steps(h, {}) : h.text("")),
+  })
+  blurBeforeRemoval()
+  await withMounted(WithSteps, props, async ({ section }) => {
+    const svg = await find<SVGSVGElement>(section, "svg")
+    svg.focus()
+    press(svg, "Home")
+    press(svg, "Enter")
+    const next = await find(document, "[data-next]")
+    next.focus()
+    next.click()
+    if (expected === "page") next.blur()
+    const done = await find(document, "[data-done]")
+    await settle()
+    const { activeElement } = document
+    if (expected === "page") expect(activeElement).toBe(document.body)
+    else if (expected === "replacement") expect(activeElement).toBe(done)
+    else expect(activeElement).toBe(done.closest("[tabindex='-1']"))
   })
 })
 
