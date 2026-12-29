@@ -1,10 +1,12 @@
 // Compile-time contract. `tsc` checks this file, and nothing runs it.
 import { Chart } from "@gaganref/tanstack-charts-effect"
-import { defineChart, dot } from "@tanstack/charts"
-import { canvasChartRenderer } from "@tanstack/charts/canvas"
+import { defineChart, dot, type ChartPoint, type ChartRenderer, type ChartScene } from "@tanstack/charts"
+import { canvasChartRenderer, createCanvasChartRenderer } from "@tanstack/charts/canvas"
 import { scaleLinear } from "@tanstack/charts/scales/linear"
-import { Context, Effect, Schema } from "effect"
+import { createSvgChartRenderer, svgChartRenderer } from "@tanstack/charts/svg/renderer"
+import { Context, Effect, Layer, Schema } from "effect"
 import type { Component } from "effect/ui"
+import { BrowserHost } from "effect/ui/html"
 
 class Unit extends Context.Service<Unit, { readonly unit: string }>()("Unit") {}
 
@@ -117,4 +119,163 @@ Chart.make({
   setup: Effect.map(Unit, (service) => service.unit),
   // @ts-expect-error TypeScript infers `unknown` here, never `any`
   options: (props, unit) => ({ ariaLabel: unit, definition: plot(props) }),
+})
+
+const Scoped = Chart.make({
+  name: "Scoped",
+  props,
+  setup: Effect.acquireRelease(Effect.succeed("Scoped"), () => Effect.void),
+  options: (props, ariaLabel) => ({ ariaLabel, definition: plot(props) }),
+})
+equal<Component.Requirements<typeof Scoped>, never>(true)
+export const launchScoped = (node: HTMLElement) =>
+  Effect.runFork(Layer.launch(BrowserHost.mount(Scoped, { rows: [] }, node)))
+
+class Theme extends Context.Service<Theme, { readonly label: string }>()("Theme") {}
+const Mixed = Chart.make({
+  name: "Mixed",
+  props,
+  setup: Effect.gen(function*() {
+    const { unit } = yield* Unit
+    const { label } = yield* Theme
+    return yield* Effect.acquireRelease(Effect.succeed(`${label} ${unit}`), () => Effect.void)
+  }),
+  options: (props, ariaLabel) => ({ ariaLabel, definition: plot(props) }),
+})
+equal<Component.Requirements<typeof Mixed>, Unit | Theme>(true)
+export const launchMixed = (node: HTMLElement) => {
+  const app = Layer.launch(BrowserHost.mount(Mixed, { rows: [] }, node))
+  // @ts-expect-error `Unit` and `Theme` are missing
+  Effect.runFork(app)
+  const unit = Layer.succeed(Unit, { unit: "ms" })
+  // @ts-expect-error `Theme` is still missing
+  Effect.runFork(app.pipe(Effect.provide(unit)))
+  return Effect.runFork(app.pipe(Effect.provide([unit, Layer.succeed(Theme, { label: "Latency" })])))
+}
+
+type Row = Props["rows"][number]
+
+// A renderer narrows nothing: the tooltip still gets the definition's points.
+Chart.make({
+  name: "Svg",
+  props,
+  renderer: svgChartRenderer,
+  options: (props) => ({ ariaLabel: "Renderer", definition: plot(props) }),
+  renderTooltipBody: (h, tip) => {
+    equal<typeof tip.points, ReadonlyArray<ChartPoint<Row, number, number>>>(true)
+    return h.text("")
+  },
+})
+
+Chart.make({
+  name: "Canvas",
+  props,
+  renderer: canvasChartRenderer,
+  options: (props) => ({ ariaLabel: "Renderer", definition: plot(props) }),
+  renderTooltipBody: (h, tip) => {
+    equal<typeof tip.points, ReadonlyArray<ChartPoint<Row, number, number>>>(true)
+    return h.text("")
+  },
+})
+
+Chart.make({
+  name: "TypedSvg",
+  props,
+  renderer: createSvgChartRenderer<Row, number, number>(),
+  options: (props) => ({ ariaLabel: "Renderer", definition: plot(props) }),
+  renderTooltipBody: (h, tip) => {
+    equal<typeof tip.points, ReadonlyArray<ChartPoint<Row, number, number>>>(true)
+    return h.text("")
+  },
+})
+
+Chart.make({
+  name: "WiderDatum",
+  props,
+  renderer: null! as ChartRenderer<{ readonly id: string }, number, number>,
+  options: (props) => ({ ariaLabel: "Renderer", definition: plot(props) }),
+  renderTooltipBody: (h, tip) => {
+    equal<typeof tip.points, ReadonlyArray<ChartPoint<Row, number, number>>>(true)
+    return h.text("")
+  },
+})
+
+Chart.make({
+  name: "SvgWithSetup",
+  props,
+  setup: Unit,
+  renderer: svgChartRenderer,
+  options: (props, { unit }) => ({ ariaLabel: unit, definition: plot(props) }),
+  renderTooltipBody: (h, tip) => {
+    equal<typeof tip.points, ReadonlyArray<ChartPoint<Row, number, number>>>(true)
+    return h.text("")
+  },
+})
+
+Chart.make({
+  name: "TypedCanvasWithSetup",
+  props,
+  setup: Unit,
+  renderer: createCanvasChartRenderer<Row, number, number>(),
+  options: (props, { unit }) => ({ ariaLabel: unit, definition: plot(props) }),
+  renderTooltipBody: (h, tip) => {
+    equal<typeof tip.points, ReadonlyArray<ChartPoint<Row, number, number>>>(true)
+    return h.text("")
+  },
+})
+
+Chart.make({
+  name: "OtherDatum",
+  props,
+  renderer: null! as ChartRenderer<{ readonly expected: string }, number, number>,
+  // @ts-expect-error rows have no `expected`
+  options: (props) => ({ ariaLabel: "Renderer", definition: plot(props) }),
+})
+
+Chart.make({
+  name: "OtherDatumWithSetup",
+  props,
+  setup: Unit,
+  renderer: null! as ChartRenderer<{ readonly expected: string }, number, number>,
+  // @ts-expect-error rows have no `expected`
+  options: (props, { unit }) => ({ ariaLabel: unit, definition: plot(props) }),
+})
+
+Chart.make({
+  name: "OtherX",
+  props,
+  renderer: null! as ChartRenderer<Row, Date, number>,
+  // @ts-expect-error x is a number
+  options: (props) => ({ ariaLabel: "Renderer", definition: plot(props) }),
+})
+
+Chart.make({
+  name: "OtherY",
+  props,
+  renderer: null! as ChartRenderer<Row, number, string>,
+  // @ts-expect-error y is a number
+  options: (props) => ({ ariaLabel: "Renderer", definition: plot(props) }),
+})
+
+Chart.make({
+  name: "OtherDatumWithoutParameters",
+  props,
+  renderer: null! as ChartRenderer<{ readonly expected: string }, number, number>,
+  // @ts-expect-error rows have no `expected`
+  options: () => ({ ariaLabel: "Renderer", definition: plot({ rows: [] }) }),
+})
+
+const otherSurface = {
+  ...svgChartRenderer,
+  mount: (container: HTMLElement) => ({
+    ...svgChartRenderer.mount(container, () => {}),
+    render: (_: ChartScene<{ readonly expected: string }, number, number>) => {},
+  }),
+}
+// @ts-expect-error the surface draws rows with `expected`
+Chart.make({
+  name: "OtherSurface",
+  props,
+  renderer: otherSurface,
+  options: (props) => ({ ariaLabel: "Renderer", definition: plot(props) }),
 })

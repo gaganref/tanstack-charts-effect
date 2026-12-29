@@ -4,10 +4,10 @@ import { canvasChartRenderer } from "@tanstack/charts/canvas"
 import { createChartCursor, cursorHost } from "@tanstack/charts/cursor"
 import { scaleLinear } from "@tanstack/charts/scales/linear"
 import { svgChartRenderer } from "@tanstack/charts/svg/renderer"
-import { Context, Effect, Layer, Schema } from "effect"
+import { Context, Effect, Fiber, Layer, Schema } from "effect"
 import { tooltip } from "@tanstack/charts/tooltip"
 import { Component, UiSchema } from "effect/ui"
-import { Html } from "effect/ui/html"
+import { BrowserHost, Html } from "effect/ui/html"
 import { expect, test, vi } from "vitest"
 import { expectReleased, find, press, settle, withMounted } from "./harness.js"
 
@@ -277,6 +277,62 @@ test("a throwing onSelect fails the component and releases the chart", async () 
     await find(section, "[data-failed]")
     expectReleased()
   })
+})
+
+const scopedChart = () => {
+  const log: Array<string> = []
+  const Scoped = Chart.make({
+    name: "Scoped",
+    props: Props,
+    setup: Effect.acquireRelease(
+      Effect.sync(() => {
+        log.push("acquired")
+        return "Scoped label"
+      }),
+      () => Effect.sync(() => log.push("released"))
+    ),
+    options: ({ rows }, ariaLabel) => ({
+      ariaLabel,
+      definition: defineChart({ marks: [dot(rows, { x: "x", y: "y" })], scales: linear }),
+    }),
+  })
+  return { Scoped, log }
+}
+
+test("a resource acquired in setup is released once, when its chart is removed", async () => {
+  const { Scoped, log } = scopedChart()
+  const Page = Html.component({
+    name: "ScopedPage",
+    props: Props,
+    model: Schema.Null,
+    message: Schema.Never,
+  }).make({
+    init: () => null,
+    update: () => null,
+    view: (h) => h.main(h.props.rows.length > 0 && Scoped(h, { props: h.props })),
+  })
+  await withMounted(Page, props, async ({ section, setProps }) => {
+    const svg = await find(section, "svg")
+    expect(svg.getAttribute("aria-label")).toBe("Scoped label")
+    setProps({ ...props, label: "Visitors" })
+    await settle()
+    expect(log).toEqual(["acquired"])
+    setProps({ ...props, rows: [] })
+    await vi.waitFor(() => expect(log).toEqual(["acquired", "released"]))
+    expect(section.querySelector("main")).not.toBeNull()
+  })
+  expect(log).toEqual(["acquired", "released"])
+  expectReleased()
+})
+
+test("a chart with a scoped setup launches as an app on its own", async () => {
+  const { Scoped, log } = scopedChart()
+  const app = Effect.runFork(Layer.launch(BrowserHost.mount(Scoped, props, document.body, { head: false })))
+  await find(document, "svg")
+  expect(log).toEqual(["acquired"])
+  await Effect.runPromise(Fiber.interrupt(app))
+  expect(log).toEqual(["acquired", "released"])
+  expectReleased()
 })
 
 class Cursor extends Context.Service<Cursor, ReturnType<typeof trackedCursor>>()("test/Cursor") {}

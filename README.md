@@ -2,6 +2,25 @@
 
 [TanStack Charts](https://tanstack.com/charts) for Effect UI. You write a native TanStack chart definition, and `Chart.make` turns it into an Effect UI component with Schema props, typed events, and optional tooltips drawn with Effect UI.
 
+## Install
+
+The package is not on npm yet. Until it is published, build it from this repository. You need Node.js 26 and pnpm.
+
+1. In a clone of this repository, build the tarball:
+
+   ```bash
+   pnpm install --frozen-lockfile
+   pnpm pack
+   ```
+
+2. In your app, install the tarball and its peers. Replace `../tanstack-charts-effect` with the path to your clone:
+
+   ```bash
+   npm install ../tanstack-charts-effect/gaganref-tanstack-charts-effect-0.1.0.tgz @tanstack/charts effect
+   ```
+
+After the package is published, this command will replace both steps:
+
 ```bash
 npm install @gaganref/tanstack-charts-effect @tanstack/charts effect
 ```
@@ -39,6 +58,8 @@ Effect.runFork(Layer.launch(BrowserHost.mount(VisitsChart, props, document.getEl
 ```
 
 In a view, render it like any other component: `VisitsChart(h, { props })`.
+
+If you mount the same chart as several separate roots, give each `BrowserHost.mount` its own `key` option, as in `{ key: "north" }`. Without one, the roots repeat element IDs. Charts inside one root need no such key.
 
 `options` runs once for each change of props, compared by the Schema's equivalence. Marks, scales, focus, themes, and motion all belong to the TanStack definition, and this package does not wrap them.
 
@@ -156,22 +177,28 @@ export const Dashboard = Html.component({
 }).pipe(Component.provide(DashboardCursor.layer, { local: true }))
 ```
 
+`setup` can acquire a resource with `Effect.acquireRelease`. The resource is released when the chart is removed.
+
 Write a mapped `setup` with `pipe`, as in `Service.pipe(Effect.map(f))`. With `Effect.map(Service, f)`, TypeScript infers the result as `unknown`.
 
 ## Choose a renderer and a size
 
-Charts are SVG by default. For a chart with thousands of marks, pass `renderer: canvasChartRenderer` from `@tanstack/charts/canvas` to `Chart.make`. To keep SVG axes, set `renderer: canvasChartRenderer` on the dense mark instead.
+Charts are SVG by default. For a chart with thousands of marks, pass `renderer: canvasChartRenderer` from `@tanstack/charts/canvas` to `Chart.make`. To keep SVG axes, set `renderer: canvasChartRenderer` on the dense mark instead. If you write a renderer for particular datum or coordinate types, TypeScript rejects it on a chart with other types.
 
 The chart fills its container's width unless you set `width`. Its height is `height`, then the width divided by `aspectRatio`, then 320 pixels. It does not take its height from the container.
 
 ## What happens when a chart throws
 
-A chart that throws while drawing fails its component, so the parent's `fallback` shows. The chart's listeners, observers, and cursor subscriptions are released, even when the first draw is the one that throws.
+An error while a chart mounts, or while it redraws for new props, fails its component. The parent's `fallback` then shows. The chart's listeners, observers, and cursor subscriptions are released, even when the first draw is the one that throws. An error in `setup` or `onSelect` also fails the component.
 
-Two cases are outside that guarantee:
+TanStack does other work later, from browser events. An error there reaches the window's `error` event. The component does not fail, and `fallback` does not show:
 
-- TanStack also redraws after a resize or a font load. An error there reaches the window's `error` event, and the last drawing stays until the props change or the chart is removed.
-- A custom renderer must release what it acquired if its own `mount` or `destroy` throws.
+- **Pointer and keyboard focus.** This includes your callbacks in the definition, such as the tooltip's `format`. If `format` throws, that tooltip stays hidden and the chart stays mounted.
+- **Redraws after a resize or a font load.** The last drawing stays until the props change or the chart is removed.
+
+`renderTooltipBody` is the exception. Its errors stay inside the tooltip, as described above.
+
+A custom renderer must release what it acquired if its own `mount` or `destroy` throws.
 
 ## Limitations
 
@@ -181,8 +208,6 @@ Two cases are outside that guarantee:
 - The automated tests run in jsdom, which has no layout. Touch and screen readers are untested.
 
 ## Develop
-
-You need Node.js 26 and pnpm.
 
 ```bash
 pnpm install --frozen-lockfile

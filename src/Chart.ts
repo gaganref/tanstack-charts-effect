@@ -1,9 +1,19 @@
 /**
  * Effect UI components that draw a TanStack chart.
  */
-import type { ChartPoint, ChartRenderer, ChartRendererHostOptions, ChartValue, DomChartDefinition } from "@tanstack/charts"
+import type {
+  ChartFocusState,
+  ChartPoint,
+  ChartRenderer,
+  ChartRendererHostOptions,
+  ChartScene,
+  ChartSurfaceRenderOptions,
+  ChartValue,
+  DomChartDefinition,
+  RenderChartOptions,
+} from "@tanstack/charts"
 import { svgChartRenderer } from "@tanstack/charts/svg/renderer"
-import { Cause, Effect, Queue, Schema, Stream } from "effect"
+import { Cause, Effect, Queue, Schema, type Scope, Stream } from "effect"
 import { Component, Mount, View } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { openHost, sizeNode } from "./internal/host.js"
@@ -42,6 +52,21 @@ export type Options<D, X extends ChartValue, Y extends ChartValue> =
 /** Any fields record whose values the chart can compare between renders. */
 export type Fields = Record<string, Schema.ConstraintCodec<unknown, unknown>>
 
+/**
+ * A TanStack renderer that can draw a chart of these types.
+ *
+ * TanStack's `ChartRenderer` also returns points, so it only matches a chart
+ * of exactly its own types. Checking what a renderer is given accepts one
+ * written for any chart, such as TanStack's SVG and Canvas renderers.
+ */
+export type Renderer<D, X extends ChartValue, Y extends ChartValue> = ChartRenderer<any, any, any> & {
+  readonly prerender: (scene: ChartScene<D, X, Y>, options: RenderChartOptions) => string
+  readonly mount: (...args: Parameters<ChartRenderer["mount"]>) => {
+    readonly render: (scene: ChartScene<D, X, Y>, options: ChartSurfaceRenderOptions) => void
+    readonly paintFocus: (focus: ChartFocusState<D, X, Y> | null) => unknown
+  }
+}
+
 /** The parts of a chart's configuration that do not depend on `setup`. */
 export type Config<
   Name extends string,
@@ -54,7 +79,7 @@ export type Config<
   & {
     readonly name: Name
     readonly props: Schema.Struct<F>
-    readonly renderer?: ChartRenderer<any, any, any>
+    readonly renderer?: Renderer<D, X, Y>
     readonly renderTooltipBody?: RenderTooltipBody<
       NoInfer<D>,
       NoInfer<X>,
@@ -90,10 +115,11 @@ export type Chart<Name extends string, F extends Fields, E, R> = Component.Compo
  * - `props`: a `Schema.Struct`. The chart redraws when its props change by
  *   the Schema's equivalence.
  * - `setup`: an Effect run once per mounted chart. `options` receives its
- *   result, and the component requires its services.
+ *   result, and the component requires its services. Its Scope closes when the
+ *   chart is removed.
  * - `options`: turns props into a chart. It runs on every redraw, so keep it
  *   pure.
- * - `renderer`: any TanStack renderer. SVG by default.
+ * - `renderer`: a TanStack renderer that can draw the chart. SVG by default.
  * - `events` and `onSelect`: the events the component emits, and the event
  *   for a clicked or keyboard-activated point. A click on empty space passes
  *   `null`. Return `undefined` to emit nothing.
@@ -119,7 +145,7 @@ export function make<
     readonly setup: Effect.Effect<S, never, R>
     readonly options: (props: Schema.Struct<F>["Type"], service: S) => Options<D, X, Y>
   }
-): Chart<Name, F, E, R>
+): Chart<Name, F, E, Exclude<R, Scope.Scope>>
 export function make<
   const Name extends string,
   const F extends Fields,
@@ -147,7 +173,7 @@ export function make<
     readonly setup?: Effect.Effect<S, never, R>
     readonly options: (props: Schema.Struct<F>["Type"], service: S) => Options<D, X, Y>
   }
-): Chart<Name, F, E, R> {
+): Chart<Name, F, E, Exclude<R, Scope.Scope>> {
   const events = config.events ?? Schema.Never
   const renderer = config.renderer ?? svgChartRenderer
 
@@ -202,7 +228,7 @@ export function make<
     model: Schema.Null,
     message: events,
     events,
-  }).make<null, Component.Step<null, E, E, never, {}>, never, View.Content<E, R>>({
+  }).make<null, Component.Step<null, E, E, never, {}>, never, View.Content<E, Exclude<R, Scope.Scope>>>({
     init: () => null,
     update: ($, event) => $.emit(event),
     view: (h) => h.div.attr("id", h.id("chart")).onMount(DrawChart(h.props)),
