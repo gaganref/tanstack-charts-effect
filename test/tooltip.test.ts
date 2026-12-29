@@ -347,10 +347,18 @@ test.each(["the page", "another control, then the page"])(
 // the same as when the user leaves. jsdom fires nothing, like other browsers.
 const blurBeforeRemoval = () => {
   const { removeChild } = Node.prototype
-  vi.spyOn(Node.prototype, "removeChild").mockImplementation(function(this: Node, child) {
+  const { remove } = Element.prototype
+  const blurIn = (removed: Node) => {
     const active = document.activeElement
-    if (active instanceof HTMLElement && child.contains(active)) active.blur()
+    if (active instanceof HTMLElement && removed.contains(active)) active.blur()
+  }
+  vi.spyOn(Node.prototype, "removeChild").mockImplementation(function(this: Node, child) {
+    blurIn(child)
     return removeChild.call(this, child) as typeof child
+  })
+  vi.spyOn(Element.prototype, "remove").mockImplementation(function(this: Element) {
+    blurIn(this)
+    remove.call(this)
   })
 }
 
@@ -451,6 +459,106 @@ test.each([
     if (expected === "page") expect(activeElement).toBe(document.body)
     else if (expected === "replacement") expect(activeElement).toBe(done)
     else expect(activeElement).toBe(done.closest("[tabindex='-1']"))
+  })
+})
+
+// A widget changes its own DOM, so Effect UI does not redraw for it. With
+// `redraws`, the same click also queues a redraw of the component around it.
+const pinWidget = async (section: HTMLElement) => {
+  const svg = await find<SVGSVGElement>(section, "svg")
+  svg.focus()
+  press(svg, "Home")
+  press(svg, "Enter")
+  const control = await find<HTMLButtonElement>(document, "[data-control]")
+  control.focus()
+  return { svg, control }
+}
+const widgetChart = (redraws: boolean) => {
+  const Widget = Mount.make("Widget", {}, (node: HTMLElement) =>
+    Effect.sync(() => {
+      const control = node.ownerDocument.createElement("button")
+      control.setAttribute("data-control", "")
+      node.append(control)
+      return Component.noop
+    }))
+  const Around = Html.component({
+    name: "Around",
+    model: Schema.Int,
+    message: UiSchema.TaggedEnum({ Clicked: {} }),
+  }).make({
+    init: () => 0,
+    update: { Clicked: ($) => $.model + 1 },
+    view: (h, clicks) => {
+      const widget = h.div.onMount(Widget({}))
+      return h.div.attr("data-clicks", String(clicks)).children(
+        redraws ? widget.on("click", { _tag: "Clicked" }) : widget
+      )
+    },
+  })
+  return Chart.make({
+    name: "WithWidget",
+    props: Props,
+    options: ({ rows }) => ({
+      ariaLabel: "With widget",
+      definition: defineChart({ marks: [lineY(rows, { x: "month", y: "net", points: true })], scales, tooltip }),
+    }),
+    renderTooltipBody: (h, tip) => (tip.pinned ? Around(h, {}) : h.text("")),
+  })
+}
+
+test.each([
+  { redraws: false, blurs: false },
+  { redraws: false, blurs: true },
+  { redraws: true, blurs: false },
+  { redraws: true, blurs: true },
+])("a widget that removes its focused control keeps focus in the body (%o)", async ({ redraws, blurs }) => {
+  if (blurs) blurBeforeRemoval()
+  await withMounted(widgetChart(redraws), props, async ({ section }) => {
+    const { svg, control } = await pinWidget(section)
+    control.addEventListener("click", () => control.remove())
+    control.click()
+    await settle()
+    expect(control.isConnected).toBe(false)
+    expect(document.querySelector(`[data-clicks="${redraws ? 1 : 0}"]`)).not.toBeNull()
+    expect(shell().contains(document.activeElement)).toBe(true)
+    press(document.activeElement!, "Escape")
+    expect(shell().hidden).toBe(true)
+    expect(document.activeElement).toBe(svg)
+  })
+})
+
+test.each([
+  ["the page", false],
+  ["another control", false],
+  ["another control, then the page", false],
+  ["another control, then the page", true],
+])("focus that left a widget for %s stays out when its control is removed (at once: %s)", async (way, atOnce) => {
+  await withMounted(widgetChart(false), props, async ({ section }) => {
+    const { control } = await pinWidget(section)
+    const outside = document.body.appendChild(document.createElement("button"))
+    if (way === "the page") control.blur()
+    else outside.focus()
+    if (way === "another control, then the page") outside.blur()
+    if (!atOnce) await settle()
+    control.remove()
+    await settle()
+    expect(document.activeElement).toBe(way === "another control" ? outside : document.body)
+    outside.blur()
+    ;(await find(document, "[data-clicks] div")).append(document.createElement("p"))
+    await settle()
+    expect(document.activeElement).toBe(document.body)
+  })
+})
+
+test.each(["inside", "outside"])("a control %s the body that takes focus from a removed one keeps it", async (where) => {
+  await withMounted(widgetChart(false), props, async ({ section }) => {
+    const { control } = await pinWidget(section)
+    const replacement = document.createElement("button")
+    ;(where === "inside" ? control.parentElement! : document.body).append(replacement)
+    control.remove()
+    replacement.focus()
+    await settle()
+    expect(document.activeElement).toBe(replacement)
   })
 })
 

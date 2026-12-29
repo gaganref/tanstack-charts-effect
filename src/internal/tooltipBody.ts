@@ -67,22 +67,47 @@ export const openBody = <D, X extends ChartValue, Y extends ChartValue, E, P>(op
 
     // Removing the focused control drops focus to the document, where Escape
     // no longer reaches the tooltip. Afterwards that looks the same as focus
-    // that left on its own, so read who has focus just before the change.
+    // that left on its own, so `focused` follows who has focus in the body.
     const { ownerDocument } = element
     let focused: Element | null = null
-    const KeepFocus = Mount.make(`${options.name}Tooltip.KeepFocus`, {}, () =>
+
+    // A redraw can remove a control that focus left a moment ago, so read who
+    // has focus just before it. A control that is already gone was removed by
+    // other code, and the observer below has yet to see that.
+    const TrackFocus = Mount.make(`${options.name}Tooltip.TrackFocus`, {}, () =>
       Renderer.onFlush({
         before: () => {
+          if (focused !== null && !element.contains(focused)) return
           const { activeElement } = ownerDocument
           focused = element.contains(activeElement) ? activeElement : null
         },
-        after: () => {
-          const removed = focused !== null && !element.contains(focused)
-          if (removed && target?.pinned && ownerDocument.activeElement === ownerDocument.body) {
-            element.focus({ preventScroll: true })
-          }
-        },
       }).pipe(Effect.as(Component.noop)))
+
+    element.addEventListener("focusin", (event) => {
+      focused = event.target as Element
+    })
+    element.addEventListener("focusout", (event) => {
+      if (event.relatedTarget !== null) {
+        focused = null
+        return
+      }
+      // Chromium also fires this just before it removes a focused control. A
+      // microtask later that control is gone, and one that focus left is not.
+      queueMicrotask(() => {
+        if (focused === event.target && element.contains(focused) && ownerDocument.activeElement !== focused) {
+          focused = null
+        }
+      })
+    })
+    const view = ownerDocument.defaultView
+    const removals = view && new view.MutationObserver(() => {
+      if (focused === null || element.contains(focused)) return
+      focused = null
+      if (target?.pinned && ownerDocument.activeElement === ownerDocument.body) {
+        element.focus({ preventScroll: true })
+      }
+    })
+    removals?.observe(element, { childList: true, subtree: true })
 
     const Message = UiSchema.TaggedEnum({ Dismiss: {}, Emit: { event: options.events } })
     const Body = Html.component({
@@ -123,7 +148,7 @@ export const openBody = <D, X extends ChartValue, Y extends ChartValue, E, P>(op
         Failed: (_, { revision }) => revision,
       },
       view: (h, failed) => {
-        const root = h.div.onMount(KeepFocus({}))
+        const root = h.div.onMount(TrackFocus({}))
         if (target === null) return root
         if (failed === h.props) return root.children(summary(target.content))
         return root.children(Body(h, {
@@ -135,7 +160,12 @@ export const openBody = <D, X extends ChartValue, Y extends ChartValue, E, P>(op
       },
     })
 
-    yield* Effect.addFinalizer(() => Effect.sync(() => element.remove()))
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        removals?.disconnect()
+        element.remove()
+      })
+    )
 
     const root = yield* BrowserHost.mountEffect(Boundary, revision, element, {
       key: options.node.id,
