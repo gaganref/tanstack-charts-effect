@@ -2,11 +2,12 @@ import { Chart } from "@gaganref/tanstack-charts-effect"
 import { defineChart, lineY } from "@tanstack/charts"
 import { scaleLinear } from "@tanstack/charts/scales/linear"
 import { scalePoint } from "@tanstack/charts/scales/point"
+import { createChartCursor, cursorHost } from "@tanstack/charts/cursor"
 import { tooltip } from "@tanstack/charts/tooltip"
 import { portal } from "@tanstack/charts/tooltip/portal"
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
 import { UiSchema } from "effect/ui"
-import { Html } from "effect/ui/html"
+import { BrowserHost, Html } from "effect/ui/html"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { expectReleased, find, press, settle, withMounted } from "./harness.js"
 
@@ -70,6 +71,7 @@ const salesChart = (options: { readonly portal?: typeof portal } = {}) =>
     },
   })
 
+const observer = globalThis.MutationObserver
 const shell = () => document.querySelector<HTMLElement>(".ts-chart-tooltip")!
 const text = (selector: string) => [...document.querySelectorAll(selector)].map((node) => node.textContent)
 
@@ -215,6 +217,213 @@ test("a failing body shows the formatted summary, and the next update tries agai
     expect(document.activeElement).toBe(svg)
   })
   expectReleased()
+})
+
+test("a failure that is reported late does not hide the next point's healthy body", async () => {
+  let failures = 0
+  const FirstFails = Chart.make({
+    name: "FirstFails",
+    props: Props,
+    options: ({ rows }) => ({
+      ariaLabel: "First fails",
+      definition: defineChart({ marks: [lineY(rows, { x: "month", y: "net", points: true })], scales, tooltip }),
+    }),
+    renderTooltipBody: (h, tip) => {
+      const { month } = tip.primaryPoint!.datum
+      if (month === "Jan") {
+        failures++
+        throw new Error("body")
+      }
+      return h.p.attr("data-good", "").children(month)
+    },
+  })
+  await withMounted(FirstFails, props, async ({ section }) => {
+    const svg = await find<SVGSVGElement>(section, "svg")
+    svg.focus()
+    press(svg, "Home")
+    // The body has failed, and its parent has not been told yet.
+    await Promise.resolve()
+    press(svg, "ArrowRight")
+    await settle()
+    expect(text("[data-good]")).toEqual(["Feb"])
+
+    failures = 0
+    press(svg, "Home")
+    await settle()
+    expect(text("[data-good]")).toEqual([])
+    expect(shell().textContent).toContain("Jan")
+    expect(failures).toBe(1)
+  })
+})
+
+// Pinning through a cursor keeps the tooltip open while focus is elsewhere.
+const pinnedChart = () => {
+  const controller = createChartCursor<string, number>()
+  return Chart.make({
+    name: "Pinned",
+    props: Props,
+    options: ({ rows }) => ({
+      ariaLabel: "Pinned",
+      definition: defineChart({
+        marks: [lineY(rows, { x: "month", y: "net", points: true })],
+        scales,
+        cursor: { use: cursorHost, controller, mode: "focus", match: "x", pin: true },
+        tooltip,
+      }),
+    }),
+    renderTooltipBody: (h, tip) =>
+      h.div.attr("data-card", tip.props.currency).children(
+        tip.pinned && !tip.props.failing && h.button.key("inner").attr("data-inner", "").children("Inner"),
+        tip.pinned && h.button.key("other").attr("data-other", "").children("Other")
+      ),
+  })
+}
+
+const pinInner = async (root: ParentNode) => {
+  const svg = await find<SVGSVGElement>(root, "svg")
+  svg.focus()
+  press(svg, "Home")
+  press(svg, "Enter")
+  const inner = await find(root, "[data-inner]")
+  inner.focus()
+  return { svg, inner }
+}
+
+test.each(["another control", "the page"])("focus that left a pinned body for %s stays out", async (destination) => {
+  await withMounted(pinnedChart(), props, async ({ section, setProps }) => {
+    const { inner } = await pinInner(section)
+    if (destination === "another control") {
+      const outside = document.body.appendChild(document.createElement("button"))
+      outside.focus()
+      outside.blur()
+    } else {
+      inner.blur()
+    }
+    setProps({ ...props, failing: true })
+    await vi.waitFor(() => expect(inner.isConnected).toBe(false))
+    await settle()
+    expect(document.activeElement).toBe(document.body)
+  })
+})
+
+test("focus that moved out and stayed there is not taken back", async () => {
+  await withMounted(pinnedChart(), props, async ({ section, setProps }) => {
+    const { inner } = await pinInner(section)
+    const outside = document.body.appendChild(document.createElement("button"))
+    outside.focus()
+    setProps({ ...props, failing: true })
+    await vi.waitFor(() => expect(inner.isConnected).toBe(false))
+    outside.blur()
+    setProps({ ...props, currency: "EUR" })
+    await find(document, "[data-card=EUR]")
+    await settle()
+    expect(document.activeElement).toBe(document.body)
+  })
+})
+
+// Some browsers fire `focusout` while they remove a focused element, and others
+// fire nothing. jsdom fires nothing, so one case adds the event.
+test.each([false, true])("removing the focused control keeps focus in the body (focusout fired: %s)", async (fires) => {
+  await withMounted(pinnedChart(), props, async ({ section, setProps }) => {
+    const { svg, inner } = await pinInner(section)
+    if (fires) {
+      const { removeChild } = Node.prototype
+      const announce = (removed: Node) => {
+        if (removed.contains(document.activeElement)) {
+          document.activeElement!.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }))
+        }
+      }
+      vi.spyOn(Node.prototype, "removeChild").mockImplementation(function(this: Node, child) {
+        announce(child)
+        return removeChild.call(this, child) as typeof child
+      })
+      const { remove } = Element.prototype
+      vi.spyOn(Element.prototype, "remove").mockImplementation(function(this: Element) {
+        announce(this)
+        remove.call(this)
+      })
+    }
+    const heard = vi.fn()
+    inner.addEventListener("focusout", heard)
+    setProps({ ...props, failing: true })
+    await vi.waitFor(() => expect(inner.isConnected).toBe(false))
+    await settle()
+    expect(heard).toHaveBeenCalledTimes(fires ? 1 : 0)
+    expect(shell().contains(document.activeElement)).toBe(true)
+    press(document.activeElement!, "Escape")
+    expect(shell().hidden).toBe(true)
+    expect(document.activeElement).toBe(svg)
+  })
+})
+
+test("a chart in another document recovers focus without this page's DOM globals", async () => {
+  const frame = document.body.appendChild(document.createElement("iframe"))
+  const other = frame.contentDocument!
+  const Pinned = pinnedChart()
+  vi.stubGlobal("MutationObserver", undefined)
+  try {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const root = yield* BrowserHost.mountEffect(Pinned, props, other.body, { key: "frame", head: false })
+      yield* Effect.promise(async () => {
+        // `vi.waitFor` observes the page, so it is not usable here.
+        await settle()
+        const svg = other.querySelector<SVGSVGElement>("svg")!
+        svg.focus()
+        press(svg, "Home")
+        press(svg, "Enter")
+        await settle()
+        other.querySelector<HTMLElement>("[data-inner]")!.focus()
+        root.setProps({ ...props, failing: true })
+        await settle()
+        expect(other.querySelector("[data-inner]")).toBeNull()
+        expect(other.querySelector(".ts-chart-tooltip")!.contains(other.activeElement)).toBe(true)
+      })
+    })))
+  } finally {
+    vi.stubGlobal("MutationObserver", observer)
+  }
+})
+
+test("Escape goes to a control that handles it, and otherwise closes the tooltip", async () => {
+  const Menu = Html.component({
+    name: "Menu",
+    model: Schema.Boolean,
+    message: UiSchema.TaggedEnum({ PressedEscape: {} }),
+  }).make({
+    init: () => true,
+    update: { PressedEscape: () => false },
+    view: (h, open) =>
+      open
+        ? h.button.attr("data-menu", "open").on("keydown", (event) => event.key === "Escape" ? { _tag: "PressedEscape" } : undefined, {
+          preventDefault: true,
+        }).children("Menu")
+        : h.button.attr("data-menu", "closed").children("Menu"),
+  })
+  const WithMenu = Chart.make({
+    name: "WithMenu",
+    props: Props,
+    options: ({ rows }) => ({
+      ariaLabel: "With menu",
+      definition: defineChart({ marks: [lineY(rows, { x: "month", y: "net", points: true })], scales, tooltip }),
+    }),
+    renderTooltipBody: (h, tip) => (tip.pinned ? Menu(h, {}) : h.text("")),
+  })
+  await withMounted(WithMenu, props, async ({ section }) => {
+    const svg = await find<SVGSVGElement>(section, "svg")
+    svg.focus()
+    press(svg, "Home")
+    press(svg, "Enter")
+    const menu = await find(document, "[data-menu=open]")
+    menu.focus()
+    press(menu, "Escape")
+    await settle()
+    expect(shell().hidden).toBe(false)
+    const closed = await find(document, "[data-menu=closed]")
+    closed.focus()
+    press(closed, "Escape")
+    await vi.waitFor(() => expect(shell().hidden).toBe(true))
+    expect(document.activeElement).toBe(svg)
+  })
 })
 
 test("without renderTooltipBody the tooltip is TanStack's own", async () => {

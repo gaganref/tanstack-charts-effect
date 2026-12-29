@@ -29,7 +29,8 @@ export type RenderBody<D, X extends ChartValue, Y extends ChartValue, E, P> = (
 ) => View.Content<BodyMessage<E>, never>
 
 // TanStack handles these on the chart's container, where the tooltip also
-// lives. Escape is left out so that the tooltip can still close.
+// lives. Escape is left out so that the tooltip can still close, unless a
+// control in the body has already handled it.
 const chartKeys = new Set(["Enter", " ", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"])
 
 const summary = (content: ChartTooltipContent | string): string =>
@@ -80,8 +81,9 @@ export const openBody = <D, X extends ChartValue, Y extends ChartValue, E, P>(op
     })
 
     // The model is the last revision whose body failed. That revision shows
-    // the formatted summary, and the next one mounts a fresh body.
-    const BoundaryMessage = UiSchema.TaggedEnum({ Forwarded: { message: Message }, Failed: {} })
+    // the formatted summary, and any later one mounts a fresh body. A failure
+    // can arrive after the next revision, so it names its own.
+    const BoundaryMessage = UiSchema.TaggedEnum({ Forwarded: { message: Message }, Failed: { revision: Schema.Int } })
     const Boundary = Html.component({
       name: `${options.name}Tooltip`,
       props: Schema.Int,
@@ -92,7 +94,7 @@ export const openBody = <D, X extends ChartValue, Y extends ChartValue, E, P>(op
       init: () => -1,
       update: {
         Forwarded: ($, { message }) => $.emit(message),
-        Failed: ($) => $.props,
+        Failed: (_, { revision }) => revision,
       },
       view: (h, failed) => {
         if (target === null) return h.text("")
@@ -101,7 +103,7 @@ export const openBody = <D, X extends ChartValue, Y extends ChartValue, E, P>(op
           key: String(failed),
           props: h.props,
           onEmit: (message) => BoundaryMessage.Forwarded({ message }),
-          onFailure: () => BoundaryMessage.Failed(),
+          onFailure: () => BoundaryMessage.Failed({ revision: h.props }),
         })
       },
     })
@@ -109,24 +111,36 @@ export const openBody = <D, X extends ChartValue, Y extends ChartValue, E, P>(op
     const element = options.node.ownerDocument.createElement("div")
     element.tabIndex = -1
     element.addEventListener("keydown", (event) => {
-      if (chartKeys.has(event.key)) event.stopPropagation()
+      const handled = event.key === "Escape" && event.defaultPrevented
+      if (handled || chartKeys.has(event.key)) event.stopPropagation()
     })
     // Removing the focused control drops focus to the document, where Escape
-    // no longer reaches the tooltip. Browsers disagree on whether that removal
-    // fires `focusout`, so watch for it.
-    let focused: EventTarget | null = null
+    // no longer reaches the tooltip. Some browsers fire `focusout` during that
+    // removal and others fire nothing, so `focusout` alone cannot tell a
+    // removal from focus leaving. A microtask later, a control that focus left
+    // is still here and a removed one is not.
+    const { ownerDocument } = element
+    let focused: Node | null = null
     element.addEventListener("focusin", (event) => {
-      focused = event.target
+      focused = event.target as Node
     })
-    const removals = new MutationObserver(() => {
-      const { activeElement, body } = element.ownerDocument
-      if (!target?.pinned || activeElement !== body) return
-      if (focused instanceof Node && !element.contains(focused)) element.focus({ preventScroll: true })
+    element.addEventListener("focusout", (event) => {
+      queueMicrotask(() => {
+        if (focused === event.target && element.contains(focused) && ownerDocument.activeElement !== focused) {
+          focused = null
+        }
+      })
     })
-    removals.observe(element, { childList: true, subtree: true })
+    const view = ownerDocument.defaultView
+    const removals = view && new view.MutationObserver(() => {
+      if (focused === null || element.contains(focused)) return
+      focused = null
+      if (target?.pinned && ownerDocument.activeElement === ownerDocument.body) element.focus({ preventScroll: true })
+    })
+    removals?.observe(element, { childList: true, subtree: true })
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
-        removals.disconnect()
+        removals?.disconnect()
         element.remove()
       })
     )
@@ -151,7 +165,7 @@ export const openBody = <D, X extends ChartValue, Y extends ChartValue, E, P>(op
       },
       setProps: (next: P): void => {
         props = next
-        refresh()
+        if (target !== null) refresh()
       },
     }
   })

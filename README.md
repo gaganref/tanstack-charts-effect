@@ -202,7 +202,7 @@ A custom renderer must release what it acquired if its own `mount` or `destroy` 
 
 ## Limitations
 
-- A tooltip body is a separate Effect UI root. It cannot use the parent's slots or bound children, and a component inside it cannot require a service. Pass what it needs through the chart's props.
+- A tooltip body is a separate Effect UI root. It cannot use the parent's slots or bound children, a component inside it cannot require a service, and `reads` cannot reach a provider's `shares` outside the tooltip. Pass what it needs through the chart's props.
 - The tooltip uses the browser's top layer. In a browser without popovers it stays inside the chart, where an ancestor with `overflow: hidden` can clip it. Set the tooltip's `portal` to choose another strategy.
 - Charts draw in the browser only. Server rendering sends an empty element with no reserved height, and hydration is untested.
 - The automated tests run in jsdom, which has no layout. Touch and screen readers are untested.
